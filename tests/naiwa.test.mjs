@@ -98,6 +98,11 @@ test('只在投票后返回本题汇总，同浏览器不重复加票，共享�
     assert.equal((await write(1, 'Y2A', 10)).status, 400);
     assert.equal((await write(1, 'Y5A', 16)).status, 200);
     assert.equal((await write(1, 'Y6A', 16)).status, 400);
+    assert.equal((await write(1, '2', 41)).status, 200);
+    assert.equal((await write(1, '3', 41)).status, 400);
+    const mime = await (await get(1, 41)).json();
+    assert.equal(mime.counts.length, 28);
+    assert.deepEqual(mime.counts[27], [1,0,0]);
     const expanded = await (await get(1, 9)).json();
     assert.deepEqual(expanded.counts[24], [1,0,0]);
     assert.deepEqual(expanded.counts[27], [0,1,0]);
