@@ -39,9 +39,22 @@ test('匿名造型投票独立持久化、排序校验和改票', async () => {
     const wax = await (await hunters('GET', undefined, 'standings?role=22')).json();
     assert.equal(wax.counts.length, 31);
     assert.deepEqual(wax.counts[30], [1,0,0]);
+    for (const [role, ranking, invalid, count] of [[19,'5','6',31],[24,'ζα0','η',42]]) {
+      assert.equal((await hunters('POST', {role, ranking})).status, 200);
+      assert.equal((await hunters('POST', {role, ranking:invalid})).status, 400);
+      const { counts } = await (await hunters('GET', undefined, 'standings?role='+role)).json();
+      assert.equal(counts.length, count);
+      assert.deepEqual(counts[count-1], [1,0,0]);
+      if (role === 24) assert.deepEqual(counts[36], [0,1,0]);
+    }
     await hunters('DELETE');
     assert.deepEqual(await (await hunters()).json(), { votes: {} });
     assert.deepEqual(await (await query()).json(), { votes: { 1: 'LKA', 54: '' } });
+    assert.equal((await query('POST', {role:27, ranking:'523'})).status, 200);
+    assert.equal((await query('POST', {role:27, ranking:'6'})).status, 400);
+    const escape = await (await query('GET', undefined, 'a', 'standings?role=27')).json();
+    assert.equal(escape.counts.length, 31);
+    assert.deepEqual(escape.counts[30],[1,0,0]);
     await query('DELETE');
     assert.deepEqual(await (await query()).json(), { votes: {} });
     assert.equal((await fetch(base + '/health')).status, 200);
