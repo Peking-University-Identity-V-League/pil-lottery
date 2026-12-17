@@ -871,26 +871,27 @@ export function createLiveServer({
 
   // Keep survey records outside the room lifecycle. Open lazily so room service
   // startup, storage and expiry are independent of the poll.
-  let poll;
-  function ballots() {
-    if (poll) return poll;
-    const file = dbPath === ':memory:' ? dbPath : dbPath + '.naiwa.sqlite';
+  const polls = new Map();
+  function ballots(kind) {
+    if (polls.has(kind)) return polls.get(kind);
+    const file = dbPath === ':memory:' ? dbPath : dbPath + '.' + kind + '.sqlite';
     const db = new DatabaseSync(file);
     try {
       if (file !== ':memory:') chmodSync(file, 0o600);
       db.exec(`PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS votes (
-          voter TEXT NOT NULL, role INTEGER NOT NULL CHECK(role BETWEEN 1 AND 54),
+          voter TEXT NOT NULL, role INTEGER NOT NULL CHECK(role BETWEEN 1 AND ${kind === 'naiwa-hunters' ? 36 : 54}),
           ranking TEXT NOT NULL CHECK(length(ranking) IN (0,3)), changed INTEGER NOT NULL,
           PRIMARY KEY (voter,role)
         ) STRICT, WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS votes_roles ON votes(role, ranking);`);
-      poll = db;
+      polls.set(kind, db);
       return db;
     } catch (err) { db.close(); throw err; }
   }
 
-  async function survey(req, res, action) {
+  async function survey(req, res, action, kind) {
+    const roleCount = kind === 'naiwa-hunters' ? 36 : 54;
     const auth = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || '');
     if (!auth) return reply(res, 401, { error: 'missing-token' });
     const voter = hashSession(auth[1]);
@@ -899,18 +900,18 @@ export function createLiveServer({
     recordAttempt(limitKey);
     if (action === 'results' && req.method === 'GET') {
       if (!sameToken(voter, 'ab8307458b72a4cbb0a2f87616a1770e42595ffc7e4cd2f55d15ef4254f60f42')) return reply(res, 403, { error: 'forbidden' });
-      const db = ballots();
+      const db = ballots(kind);
       const { n } = db.prepare("SELECT count(DISTINCT voter) AS n FROM votes WHERE ranking <> ''").get();
       const results = db.prepare('SELECT role,ranking,count(*) AS n FROM votes GROUP BY role,ranking ORDER BY role').all();
       return reply(res, 200, { n, results });
     }
     if (action !== 'votes') return reply(res, 404, { error: 'not-found' });
     if (req.method === 'GET') {
-      const rows = ballots().prepare('SELECT role,ranking FROM votes WHERE voter=?').all(voter);
+      const rows = ballots(kind).prepare('SELECT role,ranking FROM votes WHERE voter=?').all(voter);
       return reply(res, 200, { votes: Object.fromEntries(rows.map(r => [r.role, r.ranking])) });
     }
     if (req.method === 'DELETE') {
-      ballots().prepare('DELETE FROM votes WHERE voter=?').run(voter);
+      ballots(kind).prepare('DELETE FROM votes WHERE voter=?').run(voter);
       return reply(res, 200, { ok: true });
     }
     if (req.method !== 'POST') return reply(res, 405, { error: 'method-not-allowed' });
@@ -918,11 +919,11 @@ export function createLiveServer({
         || Number(req.headers['content-length']) > 512) return reply(res, 400, { error: 'invalid-body' });
     const body = await readJson(req).catch(() => null);
     const { role, ranking } = body || {};
-    if (!Number.isInteger(role) || role < 1 || role > 54 || typeof ranking !== 'string'
+    if (!Number.isInteger(role) || role < 1 || role > roleCount || typeof ranking !== 'string'
         || (ranking !== '' && (!/^[A-X]{3}$/.test(ranking) || new Set(ranking).size !== 3))) {
       return reply(res, 400, { error: 'invalid-ballot' });
     }
-    ballots().prepare(`INSERT INTO votes(voter,role,ranking,changed) VALUES (?,?,?,?)
+    ballots(kind).prepare(`INSERT INTO votes(voter,role,ranking,changed) VALUES (?,?,?,?)
       ON CONFLICT(voter,role) DO UPDATE SET ranking=excluded.ranking, changed=excluded.changed`)
       .run(voter, role, ranking, now());
     return reply(res, 200, { ok: true, role, ranking });
@@ -939,7 +940,7 @@ export function createLiveServer({
     }
     if (!url.pathname.startsWith(`${API_PREFIX}/`)) return reply(res, 404, { error: 'not-found' });
     const parts = url.pathname.slice(API_PREFIX.length + 1).split('/');
-    if (parts.length === 2 && parts[0] === 'naiwa') return survey(req, res, parts[1]);
+    if (parts.length === 2 && ['naiwa', 'naiwa-hunters'].includes(parts[0])) return survey(req, res, parts[1], parts[0]);
     if (parts[0] !== 'rooms') return reply(res, 404, { error: 'not-found' });
 
     if (parts.length === 1) {
@@ -1027,7 +1028,8 @@ export function createLiveServer({
   const sweepTimer = setInterval(() => { sweep().catch(() => console.error('Room expiration could not be persisted')); }, SWEEP_MS);
   pingTimer.unref(); sweepTimer.unref();
   server.on('close', () => {
-    poll?.close();
+    for (const poll of polls.values()) poll.close();
+    polls.clear();
     clearInterval(pingTimer); clearInterval(sweepTimer);
     storeClosing = writeQueue.then(() => { storeClosed = true; return store.close(); });
   });
