@@ -34,6 +34,11 @@ test('匿名造型投票独立持久化、排序校验和改票', async () => {
     assert.equal((await hunters('POST', { role: 1, ranking: '' })).status, 200);
     await server.shutdown(); await open();
     assert.deepEqual(await (await hunters()).json(), { votes: { 1: '', 36: 'XVB' } });
+    assert.equal((await hunters('POST', {role:22, ranking:'5'})).status, 200);
+    assert.equal((await hunters('POST', {role:22, ranking:'6'})).status, 400);
+    const wax = await (await hunters('GET', undefined, 'standings?role=22')).json();
+    assert.equal(wax.counts.length, 31);
+    assert.deepEqual(wax.counts[30], [1,0,0]);
     await hunters('DELETE');
     assert.deepEqual(await (await hunters()).json(), { votes: {} });
     assert.deepEqual(await (await query()).json(), { votes: { 1: 'LKA', 54: '' } });

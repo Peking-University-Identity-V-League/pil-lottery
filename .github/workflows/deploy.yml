@@ -116,9 +116,9 @@ jobs:
           // These WebP sheets are encoded directly from the illustration masters.
           // Use the same content-addressed path as portraits without recompressing.
           const atlases = await walk('poll-art');
-          if (atlases.length !== 36) throw new Error('Missing poll artwork.');
+          if (atlases.length !== 37 || !atlases.includes('poll-art/22-2.webp')) throw new Error('Missing poll artwork.');
           for (const file of atlases) {
-            if (!/^poll-art\/(0[1-9]|[12]\d|3[0-6])-1\.webp$/.test(file)) throw new Error('Unexpected poll artwork.');
+            if (file !== 'poll-art/22-2.webp' && !/^poll-art\/(0[1-9]|[12]\d|3[0-6])-1\.webp$/.test(file)) throw new Error('Unexpected poll artwork.');
             const bytes = await readFile(file);
             const meta = await sharp(bytes).metadata();
             if (meta.format !== 'webp' || meta.width !== 3072 || meta.height % 512) throw new Error('Invalid atlas.');
@@ -153,7 +153,7 @@ jobs:
           files.set('live/index.html', Buffer.from(liveHtml));
           files.set('favicon.svg', favicon);
           const photos = JSON.parse(await readFile(join(root, 'server/naiwa-art.json'), 'utf8'));
-          if (Object.keys(photos).length !== 2645 || !Object.entries(photos).every(([name,digest]) =>
+          if (Object.keys(photos).length !== 2646 || !Object.entries(photos).every(([name,digest]) =>
             /^[sh]\d{2}-\d{2}$/.test(name) && /^[a-f0-9]{64}$/.test(digest))) throw new Error('Invalid photo index');
           const serverSource = await readFile(join(root, 'server/live-server.mjs'), 'utf8');
           if (!serverSource.includes('/*PHOTO_INDEX*/{}')) throw new Error('Missing photo index hook');
