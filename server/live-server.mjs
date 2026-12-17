@@ -890,22 +890,84 @@ export function createLiveServer({
     } catch (err) { db.close(); throw err; }
   }
 
+  // Only aggregated counts leave the server. A skip never unlocks results.
+  function standings(db, role) {
+    const counts = Array.from({ length: 24 }, () => [0, 0, 0]);
+    let total = 0;
+    for (const { ranking, n } of db.prepare(
+      "SELECT ranking,count(*) AS n FROM votes WHERE role=? AND ranking<>'' GROUP BY ranking"
+    ).all(role)) {
+      total += n;
+      for (let k = 0; k < 3; k++) counts[ranking.charCodeAt(k) - 65][k] += n;
+    }
+    return { role, total, counts };
+  }
+
+  function pollLimit(res, seconds) {
+    res.setHeader('Retry-After', String(seconds));
+    return reply(res, 429, { error: 'rate-limit', retryAfter: seconds });
+  }
+
+  // Sliding windows share the existing in-memory expiry sweep. No IP goes into SQLite.
+  function admitVote(kind, network, voter, role, isNew, firstChoice) {
+    const t = now();
+    const rules = [
+      ['write:' + voter, 15, 10_000],
+      ['edit:' + voter + ':' + role, 10, 60_000],
+    ];
+    if (isNew) rules.push(['new:' + network, 60, ATTEMPT_WINDOW_MS]);
+    if (firstChoice) {
+      // Count unique new ballots on the target, not all 54 questions on shared Wi-Fi.
+      rules.push(['burst:' + network + ':' + role, 12, 30_000],
+        ['role:' + network + ':' + role, 40, ATTEMPT_WINDOW_MS]);
+    }
+    const keys = [];
+    for (const [suffix, max, window] of rules) {
+      const key = kind + ':' + suffix;
+      const recent = (attempts.get(key) || []).filter(at => t - at < window);
+      if (recent.length >= max) return Math.max(1, Math.ceil((recent[0] + window - t) / 1000));
+      keys.push([key, recent]);
+    }
+    for (const [key, recent] of keys) attempts.set(key, [...recent, t]);
+    return 0;
+  }
+
   async function survey(req, res, action, kind) {
     const roleCount = kind === 'naiwa-hunters' ? 36 : 54;
     const auth = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || '');
     if (!auth) return reply(res, 401, { error: 'missing-token' });
-    const voter = hashSession(auth[1]);
-    const limitKey = 'survey:' + clientIp(req);
-    if (overLimit(limitKey, 1200)) return reply(res, 429, { error: 'rate-limit' });
+    const network = hashSession(clientIp(req));
+    const limitKey = 'survey:' + kind + ':' + network;
+    if (overLimit(limitKey, 4800)) return pollLimit(res, 60);
     recordAttempt(limitKey);
     if (action === 'results' && req.method === 'GET') {
-      if (!sameToken(voter, 'ab8307458b72a4cbb0a2f87616a1770e42595ffc7e4cd2f55d15ef4254f60f42')) return reply(res, 403, { error: 'forbidden' });
+      if (!sameToken(hashSession(auth[1]), 'ab8307458b72a4cbb0a2f87616a1770e42595ffc7e4cd2f55d15ef4254f60f42')) return reply(res, 403, { error: 'forbidden' });
       const db = ballots(kind);
       const { n } = db.prepare("SELECT count(DISTINCT voter) AS n FROM votes WHERE ranking <> ''").get();
       const results = db.prepare('SELECT role,ranking,count(*) AS n FROM votes GROUP BY role,ranking ORDER BY role').all();
       return reply(res, 200, { n, results });
     }
-    if (action !== 'votes') return reply(res, 404, { error: 'not-found' });
+    if (!['votes', 'standings'].includes(action)) return reply(res, 404, { error: 'not-found' });
+    // Retain the original browser identity even when only local storage is cleared.
+    // Never use the browser cookie to authorize the separate administrator endpoint.
+    const cookieName = kind + '_voter';
+    const cookie = (req.headers.cookie || '').split(';').map(s => s.trim())
+      .find(s => s.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+    const browserKey = /^[a-f0-9]{64}$/.test(cookie || '') ? cookie : auth[1];
+    const voter = hashSession(browserKey);
+    const db = ballots(kind);
+    if (action === 'standings') {
+      if (req.method !== 'GET') return reply(res, 405, { error: 'method-not-allowed' });
+      const role = Number(new URL(req.url, 'http://live.invalid').searchParams.get('role'));
+      if (!Number.isInteger(role) || role < 1 || role > roleCount) return reply(res, 400, { error: 'invalid-role' });
+      if (!db.prepare("SELECT 1 FROM votes WHERE voter=? AND role=? AND ranking<>''").get(voter, role))
+        return reply(res, 403, { error: 'vote-first' });
+      return reply(res, 200, standings(db, role));
+    }
+    if (!cookie && (req.method === 'GET' || req.method === 'POST')) {
+      res.setHeader('Set-Cookie', cookieName + '=' + browserKey + '; Path=' + API_PREFIX + '/' + kind +
+        '/; Secure; HttpOnly; SameSite=Strict; Max-Age=15552000');
+    }
     if (req.method === 'GET') {
       const rows = ballots(kind).prepare('SELECT role,ranking FROM votes WHERE voter=?').all(voter);
       return reply(res, 200, { votes: Object.fromEntries(rows.map(r => [r.role, r.ranking])) });
@@ -923,7 +985,12 @@ export function createLiveServer({
         || (ranking !== '' && (!/^[A-X]{3}$/.test(ranking) || new Set(ranking).size !== 3))) {
       return reply(res, 400, { error: 'invalid-ballot' });
     }
-    ballots(kind).prepare(`INSERT INTO votes(voter,role,ranking,changed) VALUES (?,?,?,?)
+    const old = db.prepare('SELECT ranking FROM votes WHERE voter=? AND role=?').get(voter, role);
+    if (old?.ranking === ranking) return reply(res, 200, { ok: true, role, ranking });
+    const isNew = !old && !db.prepare('SELECT 1 FROM votes WHERE voter=? LIMIT 1').get(voter);
+    const retry = admitVote(kind, network, voter, role, isNew, !!ranking && !old?.ranking);
+    if (retry) return pollLimit(res, retry);
+    db.prepare(`INSERT INTO votes(voter,role,ranking,changed) VALUES (?,?,?,?)
       ON CONFLICT(voter,role) DO UPDATE SET ranking=excluded.ranking, changed=excluded.changed`)
       .run(voter, role, ranking, now());
     return reply(res, 200, { ok: true, role, ranking });

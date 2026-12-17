@@ -42,3 +42,52 @@ test('匿名造型投票独立持久化、排序校验和改票', async () => {
     assert.equal((await fetch(base + '/health')).status, 200);
   } finally { await server?.shutdown(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('只在投票后返回本题汇总，同浏览器不重复加票，共享网络允许多位正常用户并限制批量刷同一角色', async () => {
+  let clock = Date.now();
+  const server = createLiveServer({ now: () => clock });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = 'http://127.0.0.1:' + server.address().port + API_PREFIX;
+  const call = (user, route, body, cookie, kind = 'naiwa') => fetch(base + '/' + kind + '/' + route, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: 'Bearer ' + user.toString(16).padStart(64, '0'), 'Content-Type': 'application/json', ...(cookie ? { cookie } : {}) },
+    body: JSON.stringify(body),
+  });
+  const get = (v, role) => call(v, 'standings?role=' + role);
+  const write = (v, ranking, role = 1, cookie) => call(v, 'votes', { role, ranking }, cookie);
+  try {
+    assert.equal((await get(1, 1)).status, 403);
+    assert.equal((await get(1, 55)).status, 400);
+    const first = await write(1, '');
+    const header = first.headers.get('set-cookie');
+    assert.match(header, /Secure; HttpOnly; SameSite=Strict/);
+    const cookie = header.split(';')[0];
+    assert.equal((await get(1, 1)).status, 403);
+    for (let i = 0; i < 20; i++) assert.equal((await write(1, 'ABC')).status, 200);
+    assert.equal((await write(2, 'XCB', 1, cookie)).status, 200);
+    assert.equal((await get(2, 1)).status, 403);
+    assert.equal((await get(1, 2)).status, 403);
+    assert.equal((await call(1, 'standings?role=1', undefined, cookie, 'naiwa-hunters')).status, 403);
+    assert.equal((await write(3, 'BXC')).status, 200);
+    const data = await (await get(1, 1)).json();
+    assert.deepEqual(Object.keys(data).sort(), ['counts','role','total']);
+    assert.equal(data.total, 2);
+    assert.equal(data.counts.length, 24);
+    assert.deepEqual(data.counts[23], [1,1,0]);
+    assert.deepEqual(data.counts[1], [1,0,1]);
+    assert.deepEqual(data.counts[0], [0,0,0]);
+    for (let i = 4; i <= 13; i++) assert.equal((await write(i, 'XBA')).status, 200);
+    const slow = await write(14, 'XBA');
+    assert.equal(slow.status, 429);
+    assert.equal(slow.headers.get('retry-after'), '30');
+    assert.equal((await get(14, 1)).status, 403);
+    assert.equal((await write(14, 'XBA', 2)).status, 200);
+    clock += 31000;
+    assert.equal((await write(14, 'XBA')).status, 200);
+    for (let i = 3; i <= 16; i++) assert.equal((await write(14, 'CBA', i)).status, 200);
+    assert.equal((await write(14, 'CBA', 17)).status, 429);
+    clock += 10000;
+    assert.equal((await write(14, 'CBA', 17)).status, 200);
+  } finally { await server.shutdown(); }
+});
