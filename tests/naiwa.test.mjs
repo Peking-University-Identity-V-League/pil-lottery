@@ -182,3 +182,33 @@ test('封面人气榜按阵营取五款，按票数、积分和首选排序，�
     assert.equal((await list())[0].votes, 3);
   } finally { await server.shutdown(); }
 });
+
+test('单图只允许管理员按已发布摘要写入，分段完成前不可见，支持保存与重启读取', async () => {
+  const {createHash} = await import('node:crypto');
+  const sha = b => createHash('sha256').update(b).digest('hex');
+  const dir = mkdtempSync(join(tmpdir(), 'naiwa-art-'));
+  const key = 'e'.repeat(64), jpeg = Buffer.from('ffd8ffe01234ffd9','hex');
+  const options = {dbPath:join(dir,'rooms.sqlite'),photoAdminHash:sha(key),photoIndex:{'s01-01':sha(jpeg)}};
+  let server, url;
+  async function start(){
+    server=createLiveServer(options);server.listen(0,'127.0.0.1');await once(server,'listening');
+    url='http://127.0.0.1:'+server.address().port+API_PREFIX+'/naiwa-art/s01-01.jpg';
+  }
+  const post=(body,offset=0,token=key)=>fetch(url,{method:'POST',body,headers:{
+    Authorization:'Bearer '+token,'Content-Type':'image/jpeg','X-Image-Size':String(jpeg.length),'X-Image-Offset':String(offset),
+  }});
+  try {
+    await start();
+    assert.equal((await post(jpeg,0,'b'.repeat(64))).status,403);
+    assert.equal((await post(Buffer.alloc(jpeg.length))).status,422);
+    assert.equal((await post(jpeg.subarray(0,4))).status,202);
+    assert.equal((await fetch(url)).status,404);
+    assert.equal((await post(jpeg.subarray(4),4)).status,200);
+    await server.shutdown();await start();
+    assert.equal((await fetch(url.replace('s01','h01'))).status,404);
+    assert.equal((await fetch(url,{method:'HEAD'})).headers.get('etag'),'"'+sha(jpeg)+'"');
+    const r=await fetch(url);
+    assert.equal(r.headers.get('content-type'),'image/jpeg');
+    assert.deepEqual(Buffer.from(await r.arrayBuffer()),jpeg);
+  } finally {await server.shutdown();rmSync(dir,{recursive:true,force:true});}
+});

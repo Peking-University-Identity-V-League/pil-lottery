@@ -152,8 +152,13 @@ jobs:
           }
           files.set('live/index.html', Buffer.from(liveHtml));
           files.set('favicon.svg', favicon);
+          const photos = JSON.parse(await readFile(join(root, 'server/naiwa-art.json'), 'utf8'));
+          if (Object.keys(photos).length !== 2644 || !Object.entries(photos).every(([name,digest]) =>
+            /^[sh]\d{2}-\d{2}$/.test(name) && /^[a-f0-9]{64}$/.test(digest))) throw new Error('Invalid photo index');
+          const serverSource = await readFile(join(root, 'server/live-server.mjs'), 'utf8');
+          if (!serverSource.includes('/*PHOTO_INDEX*/{}')) throw new Error('Missing photo index hook');
           const runtime = new Map([
-            ['runtime/server/live-server.mjs', await readFile(join(root, 'server/live-server.mjs'))],
+            ['runtime/server/live-server.mjs', Buffer.from(serverSource.replace('/*PHOTO_INDEX*/{}', JSON.stringify(photos)))],
             ['runtime/server/room-store.mjs', await readFile(join(root, 'server/room-store.mjs'))],
             ['runtime/server/sse-writer.mjs', await readFile(join(root, 'server/sse-writer.mjs'))],
             ['runtime/js/live-visibility.js', await readFile(join(root, 'js/live-visibility.js'))],

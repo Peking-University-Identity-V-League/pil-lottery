@@ -1,5 +1,7 @@
 // 选手同步服务：裁判提交已揭晓的状态，服务器按视角过滤后用 SSE 推送。房间数据先持久化到 SQLite，再向选手推送。
 import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from 'node:crypto';
+import { mkdir, open, rename, unlink, writeFile } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, readFileSync, realpathSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -15,6 +17,7 @@ const VOTE_CODES = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890αβγδεζηθικλμ
 // Keep A–X immutable. Newly published designs are appended to each character.
 const SURVIVOR_OPTIONS = [28,28,27,27,27,27,27,27,28,27,27,27,27,27,30,31,27,27,27,30,27,27,27,27,27,27,27,27,28,27,27,27,27,27,27,28,29,27,27,27,27,28,27,27,27,27,30,27,31,27,27,27,27,27];
 const HUNTER_OPTIONS = [27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 48, 45, 42, 48, 36, 39, 33, 27, 30, 36, 33, 30, 36, 36, 27, 27, 27, 27, 42, 36, 39, 39, 27, 27, 27, 27];
+const POLL_ADMIN_HASH = 'ab8307458b72a4cbb0a2f87616a1770e42595ffc7e4cd2f55d15ef4254f60f42';
 const MAX_BODY = 64 * 1024;
 const PING_MS = 25_000;
 const SWEEP_MS = 60_000;
@@ -101,7 +104,73 @@ export function liveCapacityOptions(env = process.env) {
   return options;
 }
 
+// The deployment pins a digest for each exported JPEG. Uploads are restricted to
+// these bytes and stored separately from the databases and the live room state.
+const publishedPhotos = /*PHOTO_INDEX*/{};
+function photoHandler(directory, index, adminHash) {
+  const partial = new Map();
+  return async function photo(req, res, filename) {
+    if (!directory || !/^[sh]\d\d-\d\d\.jpg$/.test(filename)) return reply(res, 404);
+    const hash = index[filename.slice(0, -4)];
+    if (!hash || !/^[a-f0-9]{64}$/.test(hash)) return reply(res, 404);
+    const target = directory + '/' + hash + '.jpg';
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      let file;
+      try { file = await open(target, 'r'); }
+      catch (err) { if (err.code === 'ENOENT') return reply(res, 404); throw err; }
+      try {
+        const {size} = await file.stat();
+        res.writeHead(200, {
+          'Content-Type': 'image/jpeg', 'Content-Length': size, 'ETag': '"' + hash + '"',
+          'Content-Disposition': 'inline; filename="naiwa-' + filename + '"',
+          'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff',
+        });
+        if (req.method === 'HEAD') return res.end();
+        await pipeline(file.createReadStream({autoClose: false}), res);
+      } finally { await file.close(); }
+      return;
+    }
+    if (req.method !== 'POST') return reply(res, 405);
+    const auth = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || '');
+    if (!auth || !sameToken(hashSession(auth[1]), adminHash)) return reply(res, 403);
+    const size = Number(req.headers['content-length']);
+    const total = Number(req.headers['x-image-size'] ?? size);
+    const offset = Number(req.headers['x-image-offset'] ?? 0);
+    if (req.headers['content-type'] !== 'image/jpeg' ||
+        ![size,total,offset].every(Number.isSafeInteger) || size < 1 || offset < 0 ||
+        offset + size > total || total > 1024 * 1024) return reply(res, 400);
+    const chunks = [];
+    let bytes = 0;
+    for await (const chunk of req) {
+      bytes += chunk.length;
+      if (bytes > size) return reply(res, 413);
+      chunks.push(chunk);
+    }
+    if (bytes !== size) return reply(res, 400);
+    for (const [id,entry] of partial) if (entry.until < Date.now()) partial.delete(id);
+    const previous = offset ? partial.get(hash) : null;
+    if (offset && (previous?.data.length !== offset || previous.total !== total)) return reply(res, 409);
+    const data = Buffer.concat(previous ? [previous.data,...chunks] : chunks);
+    if (data.length < total) {
+      if (!partial.has(hash) && partial.size >= 24) return reply(res, 429);
+      partial.set(hash, {data,total,until:Date.now()+120000});
+      return reply(res, 202, {received:data.length});
+    }
+    partial.delete(hash);
+    if (createHash('sha256').update(data).digest('hex') !== hash) return reply(res, 422);
+    await mkdir(directory, {recursive:true, mode:0o700});
+    const temp = target + '.' + randomBytes(10).toString('hex');
+    try {
+      await writeFile(temp, data, {flag:'wx',mode:0o600});
+      await rename(temp, target);
+    } finally { await unlink(temp).catch(()=>{}); }
+    return reply(res, 200, {sha256:hash});
+  };
+}
+
 export function createLiveServer({
+  photoIndex = publishedPhotos,
+  photoAdminHash = POLL_ADMIN_HASH,
   now = Date.now,
   dbPath = ':memory:',
   roomStore,
@@ -875,6 +944,7 @@ export function createLiveServer({
 
   // Keep survey records outside the room lifecycle. Open lazily so room service
   // startup, storage and expiry are independent of the poll.
+  const servePhoto = photoHandler(dbPath === ':memory:' ? null : dbPath + '.naiwa-art', photoIndex, photoAdminHash);
   const polls = new Map();
   const leaders = new Map();
   function ballots(kind) {
@@ -976,7 +1046,7 @@ export function createLiveServer({
     if (overLimit(limitKey, 4800)) return pollLimit(res, 60);
     recordAttempt(limitKey);
     if (action === 'results' && req.method === 'GET') {
-      if (!sameToken(hashSession(auth[1]), 'ab8307458b72a4cbb0a2f87616a1770e42595ffc7e4cd2f55d15ef4254f60f42')) return reply(res, 403, { error: 'forbidden' });
+      if (!sameToken(hashSession(auth[1]), POLL_ADMIN_HASH)) return reply(res, 403, { error: 'forbidden' });
       const db = ballots(kind);
       const { n } = db.prepare("SELECT count(DISTINCT voter) AS n FROM votes WHERE ranking <> ''").get();
       const results = db.prepare('SELECT role,ranking,count(*) AS n FROM votes GROUP BY role,ranking ORDER BY role').all();
@@ -1045,6 +1115,7 @@ export function createLiveServer({
     }
     if (!url.pathname.startsWith(`${API_PREFIX}/`)) return reply(res, 404, { error: 'not-found' });
     const parts = url.pathname.slice(API_PREFIX.length + 1).split('/');
+    if (parts.length === 2 && parts[0] === 'naiwa-art') return servePhoto(req, res, parts[1]);
     if (parts.length === 2 && ['naiwa', 'naiwa-hunters'].includes(parts[0])) return survey(req, res, parts[1], parts[0]);
     if (parts[0] !== 'rooms') return reply(res, 404, { error: 'not-found' });
 
