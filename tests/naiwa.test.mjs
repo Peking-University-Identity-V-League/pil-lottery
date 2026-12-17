@@ -140,3 +140,45 @@ test('旧三选票和跳过记录无损迁移，选一至三款均可独立提�
     assert.deepEqual(after.prepare('SELECT changed FROM votes WHERE role<=2 ORDER BY role').all().map(r=>r.changed),[101,102]);after.close();
   }finally{await server?.shutdown();rmSync(dir,{recursive:true,force:true})}
 });
+
+test('封面人气榜按阵营取五款，按票数、积分和首选排序，改票后不留空位或旧记录', async () => {
+  const server = createLiveServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = 'http://127.0.0.1:' + server.address().port + API_PREFIX;
+  const list = async (kind = 'naiwa') => {
+    const response = await fetch(base + '/' + kind + '/leader');
+    assert.equal(response.status, 200);
+    const {leader, top} = await response.json();
+    assert.deepEqual(leader, top[0] ?? null);
+    return top;
+  };
+  const vote = async (user, ranking, role = 1, kind = 'naiwa') => {
+    const res = await fetch(base + '/' + kind + '/votes', {
+      method: 'POST', body: JSON.stringify({role, ranking}),
+      headers: {Authorization: 'Bearer ' + user.repeat(64), 'Content-Type': 'application/json'},
+    });
+    assert.equal(res.status, 200);
+  };
+  try {
+    await vote('a', '');
+    assert.deepEqual(await list(), []);
+    await vote('a', 'ABC');
+    await vote('b', 'DBA');
+    await vote('c', 'EF');
+    await vote('d', 'EDC');
+    await vote('e', 'GHC');
+    const winners = await list();
+    assert.deepEqual(winners.map(v => [v.code, v.votes, v.points]), [
+      ['C',3,3], ['E',2,6], ['D',2,5], ['A',2,4], ['B',2,4],
+    ]);
+    assert.deepEqual(await list('naiwa-hunters'), []);
+    await vote('a', 'A', 11, 'naiwa-hunters');
+    assert.deepEqual(await list('naiwa-hunters'), [{role:11, code:'A', votes:1, points:3}]);
+    assert.deepEqual(await list(), winners);
+    await vote('e','E');
+    assert.equal((await list())[0].code, 'E');
+    await vote('a','E',2);
+    assert.equal((await list())[0].votes, 3);
+  } finally { await server.shutdown(); }
+});

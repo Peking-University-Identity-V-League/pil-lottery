@@ -955,7 +955,7 @@ export function createLiveServer({
     const options = kind === 'naiwa-hunters' ? HUNTER_OPTIONS : SURVIVOR_OPTIONS;
     const roleCount = options.length;
     if (action === 'leader' && req.method === 'GET') {
-      // Only the category winner is visible on the cover. Do not expose other totals.
+      // Publish up to five voted outfits per faction. Keep the single winner for older covers.
       const cached = leaders.get(kind);
       if (cached && now() - cached.time < 15000) return reply(res, 200, cached.value);
       const db = ballots(kind);
@@ -964,8 +964,8 @@ export function createLiveServer({
         UNION ALL SELECT role, substr(ranking,2,1), 2 FROM votes WHERE length(ranking) >= 2
         UNION ALL SELECT role, substr(ranking,3,1), 1 FROM votes WHERE length(ranking) >= 3
       ) SELECT role,code,count(*) AS votes,sum(pts) AS points FROM entries
-      GROUP BY role,code ORDER BY votes DESC,points DESC,sum(pts=3) DESC,role,code LIMIT 1`).get();
-      const value = { leader: result || null };
+      GROUP BY role,code ORDER BY votes DESC,points DESC,sum(pts=3) DESC,role,code LIMIT 5`).all();
+      const value = { leader: result[0] ?? null, top: result };
       leaders.set(kind, { time: now(), value });
       return reply(res, 200, value);
     }
