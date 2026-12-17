@@ -919,7 +919,7 @@ export function createLiveServer({
     const body = await readJson(req).catch(() => null);
     const { role, ranking } = body || {};
     if (!Number.isInteger(role) || role < 1 || role > 54 || typeof ranking !== 'string'
-        || (ranking !== '' && (!/^[A-R]{3}$/.test(ranking) || new Set(ranking).size !== 3))) {
+        || (ranking !== '' && (!/^[A-X]{3}$/.test(ranking) || new Set(ranking).size !== 3))) {
       return reply(res, 400, { error: 'invalid-ballot' });
     }
     ballots().prepare(`INSERT INTO votes(voter,role,ranking,changed) VALUES (?,?,?,?)
