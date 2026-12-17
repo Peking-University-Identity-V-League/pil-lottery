@@ -11,6 +11,10 @@ import {
 } from '../js/live-visibility.js';
 
 export const API_PREFIX = '/lottery/live-api';
+const VOTE_CODES = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890';
+// Keep A–X immutable. Newly published designs are appended to each character.
+const SURVIVOR_OPTIONS = [28,28,27,27,27,27,27,27,28,27,27,27,27,27,30,31,27,27,27,30,27,27,27,27,27,27,27,27,28,27,27,27,27,27,27,28,29,27,27,27,27,28,27,27,27,27,30,27,31,27,27,27,27,27];
+const HUNTER_OPTIONS = Array(36).fill(27);
 const MAX_BODY = 64 * 1024;
 const PING_MS = 25_000;
 const SWEEP_MS = 60_000;
@@ -872,6 +876,7 @@ export function createLiveServer({
   // Keep survey records outside the room lifecycle. Open lazily so room service
   // startup, storage and expiry are independent of the poll.
   const polls = new Map();
+  const leaders = new Map();
   function ballots(kind) {
     if (polls.has(kind)) return polls.get(kind);
     const file = dbPath === ':memory:' ? dbPath : dbPath + '.' + kind + '.sqlite';
@@ -891,14 +896,14 @@ export function createLiveServer({
   }
 
   // Only aggregated counts leave the server. A skip never unlocks results.
-  function standings(db, role) {
-    const counts = Array.from({ length: 24 }, () => [0, 0, 0]);
+  function standings(db, role, length) {
+    const counts = Array.from({ length }, () => [0, 0, 0]);
     let total = 0;
     for (const { ranking, n } of db.prepare(
       "SELECT ranking,count(*) AS n FROM votes WHERE role=? AND ranking<>'' GROUP BY ranking"
     ).all(role)) {
       total += n;
-      for (let k = 0; k < 3; k++) counts[ranking.charCodeAt(k) - 65][k] += n;
+      for (let k = 0; k < 3; k++) counts[VOTE_CODES.indexOf(ranking[k])][k] += n;
     }
     return { role, total, counts };
   }
@@ -933,7 +938,23 @@ export function createLiveServer({
   }
 
   async function survey(req, res, action, kind) {
-    const roleCount = kind === 'naiwa-hunters' ? 36 : 54;
+    const options = kind === 'naiwa-hunters' ? HUNTER_OPTIONS : SURVIVOR_OPTIONS;
+    const roleCount = options.length;
+    if (action === 'leader' && req.method === 'GET') {
+      // Only the category winner is visible on the cover. Do not expose other totals.
+      const cached = leaders.get(kind);
+      if (cached && now() - cached.time < 15000) return reply(res, 200, cached.value);
+      const db = ballots(kind);
+      const result = db.prepare(`WITH entries AS (
+        SELECT role, substr(ranking,1,1) AS code, 3 AS pts FROM votes WHERE ranking <> ''
+        UNION ALL SELECT role, substr(ranking,2,1), 2 FROM votes WHERE ranking <> ''
+        UNION ALL SELECT role, substr(ranking,3,1), 1 FROM votes WHERE ranking <> ''
+      ) SELECT role,code,count(*) AS votes,sum(pts) AS points FROM entries
+      GROUP BY role,code ORDER BY votes DESC,points DESC,sum(pts=3) DESC,role,code LIMIT 1`).get();
+      const value = { leader: result || null };
+      leaders.set(kind, { time: now(), value });
+      return reply(res, 200, value);
+    }
     const auth = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || '');
     if (!auth) return reply(res, 401, { error: 'missing-token' });
     const network = hashSession(clientIp(req));
@@ -962,7 +983,7 @@ export function createLiveServer({
       if (!Number.isInteger(role) || role < 1 || role > roleCount) return reply(res, 400, { error: 'invalid-role' });
       if (!db.prepare("SELECT 1 FROM votes WHERE voter=? AND role=? AND ranking<>''").get(voter, role))
         return reply(res, 403, { error: 'vote-first' });
-      return reply(res, 200, standings(db, role));
+      return reply(res, 200, standings(db, role, options[role - 1]));
     }
     if (!cookie && (req.method === 'GET' || req.method === 'POST')) {
       res.setHeader('Set-Cookie', cookieName + '=' + browserKey + '; Path=' + API_PREFIX + '/' + kind +
@@ -974,6 +995,7 @@ export function createLiveServer({
     }
     if (req.method === 'DELETE') {
       ballots(kind).prepare('DELETE FROM votes WHERE voter=?').run(voter);
+      leaders.delete(kind);
       return reply(res, 200, { ok: true });
     }
     if (req.method !== 'POST') return reply(res, 405, { error: 'method-not-allowed' });
@@ -982,7 +1004,8 @@ export function createLiveServer({
     const body = await readJson(req).catch(() => null);
     const { role, ranking } = body || {};
     if (!Number.isInteger(role) || role < 1 || role > roleCount || typeof ranking !== 'string'
-        || (ranking !== '' && (!/^[A-X]{3}$/.test(ranking) || new Set(ranking).size !== 3))) {
+        || (ranking !== '' && (ranking.length !== 3 || new Set(ranking).size !== 3
+          || [...ranking].some(a => !VOTE_CODES.slice(0, options[role - 1]).includes(a))))) {
       return reply(res, 400, { error: 'invalid-ballot' });
     }
     const old = db.prepare('SELECT ranking FROM votes WHERE voter=? AND role=?').get(voter, role);
@@ -993,6 +1016,7 @@ export function createLiveServer({
     db.prepare(`INSERT INTO votes(voter,role,ranking,changed) VALUES (?,?,?,?)
       ON CONFLICT(voter,role) DO UPDATE SET ranking=excluded.ranking, changed=excluded.changed`)
       .run(voter, role, ranking, now());
+    leaders.delete(kind);
     return reply(res, 200, { ok: true, role, ranking });
   }
 

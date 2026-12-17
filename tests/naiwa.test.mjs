@@ -20,7 +20,7 @@ test('匿名造型投票独立持久化、排序校验和改票', async () => {
   try {
     await open();
     for (const ranking of ['ABC', 'LKA', 'JKL', 'MNO', 'PQR', 'STU', 'VWX', 'XWA', '']) assert.equal((await query('POST', { role: 54, ranking })).status, 200);
-    for (const ranking of ['AAK', 'JLY', 'YZA', 'XXU', 'XwV', 'KL', 42, 'LHAE']) assert.equal((await query('POST', { role: 54, ranking })).status, 400);
+    for (const ranking of ['AAK', 'JL2', '23A', 'XXU', 'XwV', 'KL', 42, 'LHAE']) assert.equal((await query('POST', { role: 54, ranking })).status, 400);
     assert.equal((await query('POST', { role: 55, ranking: 'ABC' })).status, 400);
     assert.equal((await query('POST', { role: 1, ranking: 'LKA' })).status, 200);
     assert.equal((await query('GET', undefined, 'b', 'results')).status, 403);
@@ -58,6 +58,7 @@ test('只在投票后返回本题汇总，同浏览器不重复加票，共享�
   const write = (v, ranking, role = 1, cookie) => call(v, 'votes', { role, ranking }, cookie);
   try {
     assert.equal((await get(1, 1)).status, 403);
+    assert.equal((await (await call(1, 'leader')).json()).leader, null);
     assert.equal((await get(1, 55)).status, 400);
     const first = await write(1, '');
     const header = first.headers.get('set-cookie');
@@ -73,7 +74,7 @@ test('只在投票后返回本题汇总，同浏览器不重复加票，共享�
     const data = await (await get(1, 1)).json();
     assert.deepEqual(Object.keys(data).sort(), ['counts','role','total']);
     assert.equal(data.total, 2);
-    assert.equal(data.counts.length, 24);
+    assert.equal(data.counts.length, 28);
     assert.deepEqual(data.counts[23], [1,1,0]);
     assert.deepEqual(data.counts[1], [1,0,1]);
     assert.deepEqual(data.counts[0], [0,0,0]);
@@ -87,7 +88,18 @@ test('只在投票后返回本题汇总，同浏览器不重复加票，共享�
     assert.equal((await write(14, 'XBA')).status, 200);
     for (let i = 3; i <= 16; i++) assert.equal((await write(14, 'CBA', i)).status, 200);
     assert.equal((await write(14, 'CBA', 17)).status, 429);
+    const lead = (await (await call(1, 'leader')).json()).leader;
+    assert.equal(lead.role, 1);
+    assert.equal(lead.code, 'X');
+    assert.equal(lead.votes, 13);
     clock += 10000;
     assert.equal((await write(14, 'CBA', 17)).status, 200);
+    assert.equal((await write(1, 'Y2A', 9)).status, 200);
+    assert.equal((await write(1, 'Y2A', 10)).status, 400);
+    assert.equal((await write(1, 'Y5A', 16)).status, 200);
+    assert.equal((await write(1, 'Y6A', 16)).status, 400);
+    const expanded = await (await get(1, 9)).json();
+    assert.deepEqual(expanded.counts[24], [1,0,0]);
+    assert.deepEqual(expanded.counts[27], [0,1,0]);
   } finally { await server.shutdown(); }
 });
