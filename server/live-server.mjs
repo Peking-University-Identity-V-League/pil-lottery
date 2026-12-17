@@ -11,10 +11,10 @@ import {
 } from '../js/live-visibility.js';
 
 export const API_PREFIX = '/lottery/live-api';
-const VOTE_CODES = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890';
+const VOTE_CODES = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890αβγδεζηθικλμνξοπρστυφχψω';
 // Keep A–X immutable. Newly published designs are appended to each character.
 const SURVIVOR_OPTIONS = [28,28,27,27,27,27,27,27,28,27,27,27,27,27,30,31,27,27,27,30,27,27,27,27,27,27,27,27,28,27,27,27,27,27,27,28,29,27,27,27,27,28,27,27,27,27,30,27,31,27,27,27,27,27];
-const HUNTER_OPTIONS = Array(36).fill(27);
+const HUNTER_OPTIONS = [27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 48, 45, 42, 48, 36, 39, 33, 27, 30, 36, 33, 30, 36, 36, 27, 27, 27, 27, 42, 36, 39, 39, 27, 27, 27, 27];
 const MAX_BODY = 64 * 1024;
 const PING_MS = 25_000;
 const SWEEP_MS = 60_000;
@@ -883,13 +883,27 @@ export function createLiveServer({
     const db = new DatabaseSync(file);
     try {
       if (file !== ':memory:') chmodSync(file, 0o600);
-      db.exec(`PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL;
-        CREATE TABLE IF NOT EXISTS votes (
+      db.exec('PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;');
+      try {
+        // Rebuild the old zero-or-three constraint atomically, preserving every ballot.
+        const old = db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='votes'").get();
+        const upgrade = old && /length\(ranking\)\s+IN\s*\(0,\s*3\)/i.test(old.sql);
+        if (upgrade) db.exec('ALTER TABLE votes RENAME TO previous_ballots');
+        db.exec(`CREATE TABLE IF NOT EXISTS votes (
           voter TEXT NOT NULL, role INTEGER NOT NULL CHECK(role BETWEEN 1 AND ${kind === 'naiwa-hunters' ? 36 : 54}),
-          ranking TEXT NOT NULL CHECK(length(ranking) IN (0,3)), changed INTEGER NOT NULL,
+          ranking TEXT NOT NULL CHECK(length(ranking) BETWEEN 0 AND 3), changed INTEGER NOT NULL,
           PRIMARY KEY (voter,role)
-        ) STRICT, WITHOUT ROWID;
-        CREATE INDEX IF NOT EXISTS votes_roles ON votes(role, ranking);`);
+        ) STRICT, WITHOUT ROWID;`);
+        if (upgrade) {
+          db.exec('INSERT INTO votes(voter,role,ranking,changed) SELECT voter,role,ranking,changed FROM previous_ballots');
+          const diff = db.prepare('SELECT * FROM previous_ballots EXCEPT SELECT * FROM votes LIMIT 1').get();
+          if (diff) throw new Error('Ballot migration incomplete');
+          db.exec('DROP TABLE previous_ballots');
+        }
+        db.exec('CREATE INDEX IF NOT EXISTS votes_roles ON votes(role, ranking); COMMIT;');
+      } catch (err) {
+        db.exec('ROLLBACK'); throw err;
+      }
       polls.set(kind, db);
       return db;
     } catch (err) { db.close(); throw err; }
@@ -903,7 +917,7 @@ export function createLiveServer({
       "SELECT ranking,count(*) AS n FROM votes WHERE role=? AND ranking<>'' GROUP BY ranking"
     ).all(role)) {
       total += n;
-      for (let k = 0; k < 3; k++) counts[VOTE_CODES.indexOf(ranking[k])][k] += n;
+      for (let k = 0; k < ranking.length; k++) counts[VOTE_CODES.indexOf(ranking[k])][k] += n;
     }
     return { role, total, counts };
   }
@@ -947,8 +961,8 @@ export function createLiveServer({
       const db = ballots(kind);
       const result = db.prepare(`WITH entries AS (
         SELECT role, substr(ranking,1,1) AS code, 3 AS pts FROM votes WHERE ranking <> ''
-        UNION ALL SELECT role, substr(ranking,2,1), 2 FROM votes WHERE ranking <> ''
-        UNION ALL SELECT role, substr(ranking,3,1), 1 FROM votes WHERE ranking <> ''
+        UNION ALL SELECT role, substr(ranking,2,1), 2 FROM votes WHERE length(ranking) >= 2
+        UNION ALL SELECT role, substr(ranking,3,1), 1 FROM votes WHERE length(ranking) >= 3
       ) SELECT role,code,count(*) AS votes,sum(pts) AS points FROM entries
       GROUP BY role,code ORDER BY votes DESC,points DESC,sum(pts=3) DESC,role,code LIMIT 1`).get();
       const value = { leader: result || null };
@@ -1004,7 +1018,7 @@ export function createLiveServer({
     const body = await readJson(req).catch(() => null);
     const { role, ranking } = body || {};
     if (!Number.isInteger(role) || role < 1 || role > roleCount || typeof ranking !== 'string'
-        || (ranking !== '' && (ranking.length !== 3 || new Set(ranking).size !== 3
+        || (ranking !== '' && (ranking.length > 3 || new Set(ranking).size !== ranking.length
           || [...ranking].some(a => !VOTE_CODES.slice(0, options[role - 1]).includes(a))))) {
       return reply(res, 400, { error: 'invalid-ballot' });
     }

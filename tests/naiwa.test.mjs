@@ -20,7 +20,7 @@ test('匿名造型投票独立持久化、排序校验和改票', async () => {
   try {
     await open();
     for (const ranking of ['ABC', 'LKA', 'JKL', 'MNO', 'PQR', 'STU', 'VWX', 'XWA', '']) assert.equal((await query('POST', { role: 54, ranking })).status, 200);
-    for (const ranking of ['AAK', 'JL2', '23A', 'XXU', 'XwV', 'KL', 42, 'LHAE']) assert.equal((await query('POST', { role: 54, ranking })).status, 400);
+    for (const ranking of ['AAK', 'JL2', '23A', 'XXU', 'XwV', 'KK', 42, 'LHAE']) assert.equal((await query('POST', { role: 54, ranking })).status, 400);
     assert.equal((await query('POST', { role: 55, ranking: 'ABC' })).status, 400);
     assert.equal((await query('POST', { role: 1, ranking: 'LKA' })).status, 200);
     assert.equal((await query('GET', undefined, 'b', 'results')).status, 403);
@@ -102,4 +102,41 @@ test('只在投票后返回本题汇总，同浏览器不重复加票，共享�
     assert.deepEqual(expanded.counts[24], [1,0,0]);
     assert.deepEqual(expanded.counts[27], [0,1,0]);
   } finally { await server.shutdown(); }
+});
+
+test('旧三选票和跳过记录无损迁移，选一至三款均可独立提交且空位不入榜', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { createHash } = await import('node:crypto');
+  const dir = mkdtempSync(join(tmpdir(), 'naiwa-v2-'));
+  const dbPath = join(dir,'rooms.sqlite'), path = dbPath+'.naiwa.sqlite';
+  const voter = createHash('sha256').update('a'.repeat(64)).digest('hex');
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE votes(voter TEXT NOT NULL,role INTEGER NOT NULL, ranking TEXT NOT NULL CHECK(length(ranking) IN (0,3)),changed INTEGER NOT NULL, PRIMARY KEY(voter,role)) STRICT, WITHOUT ROWID;
+    CREATE INDEX votes_roles ON votes(role,ranking);`);
+  const insert = db.prepare('INSERT INTO votes VALUES(?,?,?,?)');
+  insert.run(voter, 1,'YBA',101);insert.run(voter,2,'',102);
+  db.close();
+  let server;
+  try {
+    for(let phase=0;phase<2;phase++){
+      server=createLiveServer({dbPath});server.listen(0,'127.0.0.1');await once(server,'listening');
+      const api=(route,body,kind='naiwa')=>fetch('http://127.0.0.1:'+server.address().port+API_PREFIX+'/'+kind+'/'+route,{
+        method:body?'POST':'GET',headers:{Authorization:'Bearer '+'a'.repeat(64),'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+      const before=await (await api('votes')).json();
+      if(phase===0)assert.deepEqual(before.votes,{1:'YBA',2:''});
+      else assert.deepEqual(before.votes,{1:'YBA',2:'',3:'C',4:'DC',5:'C'});
+      for(const kind of ['naiwa','naiwa-hunters']){
+        for(const [role,ranking] of [[3,'ABC'],[3,'D'],[3,'C'],[4,'DC'],[5,'C']])assert.equal((await api('votes',{role,ranking},kind)).status,200);
+        for(const ranking of ['CC','DDA','ABCD','#'])assert.equal((await api('votes',{role:3,ranking},kind)).status,400);
+        const r=await (await api('standings?role=3',null,kind)).json();
+        assert.equal(r.total,1);assert.deepEqual(r.counts[2],[1,0,0]);assert.equal(r.counts.flat().reduce((a,b)=>a+b),1);
+        const two=await (await api('standings?role=4',null,kind)).json();
+        assert.deepEqual(two.counts[3],[1,0,0]);assert.deepEqual(two.counts[2],[0,1,0]);
+        assert.ok((await (await api('leader',null,kind)).json()).leader.code);
+      }
+      await server.shutdown();server=null;
+    }
+    const after=new DatabaseSync(path);
+    assert.deepEqual(after.prepare('SELECT changed FROM votes WHERE role<=2 ORDER BY role').all().map(r=>r.changed),[101,102]);after.close();
+  }finally{await server?.shutdown();rmSync(dir,{recursive:true,force:true})}
 });

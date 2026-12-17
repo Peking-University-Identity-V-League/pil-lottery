@@ -113,6 +113,18 @@ jobs:
             contents.set(path, await readFile(join(root, path)));
           }
 
+          // These WebP sheets are encoded directly from the illustration masters.
+          // Use the same content-addressed path as portraits without recompressing.
+          const atlases = await walk('poll-art');
+          if (atlases.length !== 36) throw new Error('Missing poll artwork.');
+          for (const file of atlases) {
+            if (!/^poll-art\/(0[1-9]|[12]\d|3[0-6])-1\.webp$/.test(file)) throw new Error('Unexpected poll artwork.');
+            const bytes = await readFile(file);
+            const meta = await sharp(bytes).metadata();
+            if (meta.format !== 'webp' || meta.width !== 3072 || meta.height % 512) throw new Error('Invalid atlas.');
+            contents.set(file.replace('poll-art/', 'portraits/naiwa/'), bytes);
+          }
+
           // 任一资源变化都会生成新的目录 URL，旧 URL 保持不变，可安全使用 immutable。
           const fingerprint = createHash('sha256');
           for (const [path, buffer] of [...contents].sort(([a], [b]) => a.localeCompare(b, 'en'))) {
