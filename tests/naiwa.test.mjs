@@ -19,8 +19,8 @@ test('匿名造型投票独立持久化、排序校验和改票', async () => {
     fetch(base + '/naiwa/' + path, { method, headers: { Authorization: 'Bearer ' + token.repeat(64), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   try {
     await open();
-    for (const ranking of ['ABC', 'LKA', 'OMN', '']) assert.equal((await query('POST', { role: 54, ranking })).status, 200);
-    for (const ranking of ['AAK', 'JLP', 'KL', 42, 'LHAE']) assert.equal((await query('POST', { role: 54, ranking })).status, 400);
+    for (const ranking of ['ABC', 'LKA', 'JKL', '']) assert.equal((await query('POST', { role: 54, ranking })).status, 200);
+    for (const ranking of ['AAK', 'JLP', 'ALM', 'MNO', 'KL', 42, 'LHAE']) assert.equal((await query('POST', { role: 54, ranking })).status, 400);
     assert.equal((await query('POST', { role: 55, ranking: 'ABC' })).status, 400);
     assert.equal((await query('POST', { role: 1, ranking: 'LKA' })).status, 200);
     assert.equal((await query('GET', undefined, 'b', 'results')).status, 403);
