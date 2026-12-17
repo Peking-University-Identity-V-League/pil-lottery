@@ -39,7 +39,7 @@ test('匿名造型投票独立持久化、排序校验和改票', async () => {
     const wax = await (await hunters('GET', undefined, 'standings?role=22')).json();
     assert.equal(wax.counts.length, 31);
     assert.deepEqual(wax.counts[30], [1,0,0]);
-    for (const [role, ranking, invalid, count] of [[19,'5','6',31],[24,'ζα0','η',42]]) {
+    for (const [role, ranking, invalid, count] of [[2,'423','5',30],[19,'5','6',31],[24,'ζα0','η',42]]) {
       assert.equal((await hunters('POST', {role, ranking})).status, 200);
       assert.equal((await hunters('POST', {role, ranking:invalid})).status, 400);
       const { counts } = await (await hunters('GET', undefined, 'standings?role='+role)).json();
