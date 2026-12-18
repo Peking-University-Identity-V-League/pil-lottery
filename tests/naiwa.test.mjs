@@ -20,7 +20,7 @@ test('匿名造型投票独立持久化、排序校验和改票', async () => {
   try {
     await open();
     for (const ranking of ['ABC', 'LKA', 'JKL', 'MNO', 'PQR', 'STU', 'VWX', 'XWA', '']) assert.equal((await query('POST', { role: 54, ranking })).status, 200);
-    for (const ranking of ['AAK', 'JL2', '23A', 'XXU', 'XwV', 'KK', 42, 'LHAE']) assert.equal((await query('POST', { role: 54, ranking })).status, 400);
+    for (const ranking of ['AAK', 'JL4', '25A', 'XXU', 'XwV', 'KK', 42, 'LHAE']) assert.equal((await query('POST', { role: 54, ranking })).status, 400);
     assert.equal((await query('POST', { role: 55, ranking: 'ABC' })).status, 400);
     assert.equal((await query('POST', { role: 1, ranking: 'LKA' })).status, 200);
     assert.equal((await query('GET', undefined, 'b', 'results')).status, 403);
@@ -35,11 +35,11 @@ test('匿名造型投票独立持久化、排序校验和改票', async () => {
     await server.shutdown(); await open();
     assert.deepEqual(await (await hunters()).json(), { votes: { 1: '', 36: 'XVB' } });
     assert.equal((await hunters('POST', {role:22, ranking:'5'})).status, 200);
-    assert.equal((await hunters('POST', {role:22, ranking:'6'})).status, 400);
+    assert.equal((await hunters('POST', {role:22, ranking:'8'})).status, 400);
     const wax = await (await hunters('GET', undefined, 'standings?role=22')).json();
-    assert.equal(wax.counts.length, 31);
+    assert.equal(wax.counts.length, 33);
     assert.deepEqual(wax.counts[30], [1,0,0]);
-    for (const [role, ranking, invalid, count] of [[2,'423','5',30],[19,'5','6',31],[24,'ζα0','η',42]]) {
+    for (const [role, ranking, invalid, count] of [[2,'623','7',32],[19,'7','8',33],[24,'θα0','ι',44],[28,'432','5',30],[11,'ξ','ο',50]]) {
       assert.equal((await hunters('POST', {role, ranking})).status, 200);
       assert.equal((await hunters('POST', {role, ranking:invalid})).status, 400);
       const { counts } = await (await hunters('GET', undefined, 'standings?role='+role)).json();
@@ -51,10 +51,14 @@ test('匿名造型投票独立持久化、排序校验和改票', async () => {
     assert.deepEqual(await (await hunters()).json(), { votes: {} });
     assert.deepEqual(await (await query()).json(), { votes: { 1: 'LKA', 54: '' } });
     assert.equal((await query('POST', {role:27, ranking:'523'})).status, 200);
-    assert.equal((await query('POST', {role:27, ranking:'6'})).status, 400);
+    assert.equal((await query('POST', {role:27, ranking:'8'})).status, 400);
     const escape = await (await query('GET', undefined, 'a', 'standings?role=27')).json();
-    assert.equal(escape.counts.length, 31);
+    assert.equal(escape.counts.length, 33);
     assert.deepEqual(escape.counts[30],[1,0,0]);
+    assert.equal((await query('POST', {role:45, ranking:'432'})).status, 200);
+    assert.equal((await query('POST', {role:45, ranking:'5'})).status, 400);
+    const pair = await (await query('GET', undefined, 'a', 'standings?role=45')).json();
+    assert.deepEqual(pair.counts.slice(27), [[0,0,1],[0,1,0],[1,0,0]]);
     await query('DELETE');
     assert.deepEqual(await (await query()).json(), { votes: {} });
     assert.equal((await fetch(base + '/health')).status, 200);
@@ -92,7 +96,7 @@ test('只在投票后返回本题汇总，同浏览器不重复加票，共享�
     const data = await (await get(1, 1)).json();
     assert.deepEqual(Object.keys(data).sort(), ['counts','role','total']);
     assert.equal(data.total, 2);
-    assert.equal(data.counts.length, 28);
+    assert.equal(data.counts.length, 30);
     assert.deepEqual(data.counts[23], [1,1,0]);
     assert.deepEqual(data.counts[1], [1,0,1]);
     assert.deepEqual(data.counts[0], [0,0,0]);
@@ -113,13 +117,13 @@ test('只在投票后返回本题汇总，同浏览器不重复加票，共享�
     clock += 10000;
     assert.equal((await write(14, 'CBA', 17)).status, 200);
     assert.equal((await write(1, 'Y2A', 9)).status, 200);
-    assert.equal((await write(1, 'Y2A', 10)).status, 400);
+    assert.equal((await write(1, 'Y4A', 10)).status, 400);
     assert.equal((await write(1, 'Y5A', 16)).status, 200);
-    assert.equal((await write(1, 'Y6A', 16)).status, 400);
+    assert.equal((await write(1, 'Y8A', 16)).status, 400);
     assert.equal((await write(1, '2', 41)).status, 200);
-    assert.equal((await write(1, '3', 41)).status, 400);
+    assert.equal((await write(1, '5', 41)).status, 400);
     const mime = await (await get(1, 41)).json();
-    assert.equal(mime.counts.length, 28);
+    assert.equal(mime.counts.length, 30);
     assert.deepEqual(mime.counts[27], [1,0,0]);
     const expanded = await (await get(1, 9)).json();
     assert.deepEqual(expanded.counts[24], [1,0,0]);
